@@ -28,7 +28,8 @@ bool pico_playback_queue_push(
     size_t report_len) {
     if (queue == NULL || report == NULL ||
         !(report_len == PICO_HID_BOOT_KEYBOARD_REPORT_LEN ||
-          report_len == PICO_HID_MOUSE_REPORT_LEN)) {
+          report_len == PICO_HID_MOUSE_REL_REPORT_LEN ||
+          report_len == PICO_HID_MOUSE_ABS_REPORT_LEN)) {
         return false;
     }
 

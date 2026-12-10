@@ -115,7 +115,8 @@ static bool send_playback_report(
     const uint8_t *report,
     size_t report_len) {
     (void)user;
-    if (report_len == PICO_HID_MOUSE_REPORT_LEN) {
+    if (report_len == PICO_HID_MOUSE_REL_REPORT_LEN ||
+        report_len == PICO_HID_MOUSE_ABS_REPORT_LEN) {
         return pico_hid_mouse_send_report(report, report_len);
     }
     return pico_hid_keyboard_send_report(report, report_len);
@@ -242,8 +243,9 @@ static void dispatch_queue_command(const pico_uart_frame_t *frame) {
              * The transport layer already guarantees this shape (17 bytes,
              * payload[8] == 8) before a command reaches dispatch. */
             const uint64_t offset_us = read_u64_le(frame->payload);
-            if (!pico_playback_queue_push(
-                    &playback_queue, offset_us, frame->payload + 9u, 8u)) {
+            if (!pico_playback_queue_push(&playback_queue, offset_us,
+                                          frame->payload + 9u,
+                                          (size_t)frame->payload[8])) {
                 /* The queue is full: Zero sent beyond the capacity most
                  * recently advertised in BUFFER_STATUS. Treat this like any
                  * other protocol contract violation. */

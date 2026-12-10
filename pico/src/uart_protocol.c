@@ -131,7 +131,14 @@ bool pico_uart_frame_payload_valid(const pico_uart_frame_t *frame) {
             // than treating it as transport corruption.
             return frame->payload_len == 1u;
         case PICO_UART_QUEUE_EVENT:
-            return frame->payload_len == 17u && frame->payload[8] == 8u;
+            // 8 バイトのキーボードレポートか、4 バイトのマウスレポート。
+            // ペイロード長は offset(8) + len(1) + レポート長。
+            if (frame->payload_len < 9u) {
+                return false;
+            }
+            return (frame->payload[8] == 8u && frame->payload_len == 17u) ||
+                   (frame->payload[8] == 5u && frame->payload_len == 14u) ||
+                   (frame->payload[8] == 6u && frame->payload_len == 15u);
         case PICO_UART_PLAY_STARTED:
             return frame->payload_len == 8u;
         case PICO_UART_RECORD_EVENT:

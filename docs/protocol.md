@@ -116,8 +116,14 @@ of hanging forever.
 | `PLAY_START` | ARMED | PLAYING |
 | `PLAY_ABORT` | ARMED, PLAYING | ARMED with reason `ABORTED` |
 
-`RECORD_EVENT` is `timestamp_us u64 LE`, `report_len u8` (8), then the report.
-`QUEUE_EVENT` is `offset_us u64 LE`, `report_len u8` (8), then the report;
+`RECORD_EVENT` is `timestamp_us u64 LE`, `report_len u8` (8 for the physical
+keyboard that the PIO-USB host captures), then the report.
+`QUEUE_EVENT` is `offset_us u64 LE`, `report_len u8`, then the report.
+`report_len` selects the HID interface: `8` = Boot Keyboard report,
+`5` = relative mouse (`buttons, dx, dy, wheel, pan`), `6` = absolute mouse
+(`buttons, x u16 LE, y u16 LE, wheel`, logical range 0..32767). The payload
+is therefore 17, 14, or 15 bytes. Absolute mouse uses its own HID interface so
+a pointer position can be set directly without accumulating relative motion;
 offsets are absolute from the Pico playback epoch. `MODE_CHANGED` is
 `state u8, reason u8`. `PICO_STATUS` is `state u8` followed by four fault
 flags (RX overflow, hardware error, invalid frame, TX drop). `BUFFER_STATUS`
