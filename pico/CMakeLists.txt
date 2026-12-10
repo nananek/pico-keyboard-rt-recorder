@@ -34,6 +34,8 @@ add_executable(pico_keyboard_hid
     src/hid_boot_keyboard.c
     src/hid_keyboard_device.c
     src/hid_mouse_device.c
+    src/hid_mouse_host.c
+    src/hid_report.c
     src/hid_keyboard_host.c
     src/keyboard_capture.c
     src/mode_state.c

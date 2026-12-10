@@ -69,14 +69,52 @@ stays PLAYING indefinitely as long as the sequence is still open; the
 watchdog is what turns a stall that never recovers into a safe stop instead
 of hanging forever.
 
+## Physical mouse capture
+
+The PIO-USB host arms one Boot Keyboard interface and one relative-mouse
+interface at the same time (`CFG_TUH_HID 2`, so a keyboard+mouse composite
+device enumerates both). `tuh_hid_set_default_protocol(HID_PROTOCOL_BOOT)` is
+requested for every boot-subclass interface, which makes a boot mouse send its
+fixed 3-byte report (`buttons, dx, dy`) or the 4-byte IntelliMouse form
+(`buttons, dx, dy, wheel`) instead of a device-specific layout.
+
+At the host callback, before anything is queued, a mouse report is normalized
+to the 5-byte relative layout used everywhere else:
+
+| Captured bytes | Normalized 5-byte relative report |
+| --- | --- |
+| 3 (`buttons, dx, dy`) | `buttons, dx, dy, 0, 0` |
+| 4 (`buttons, dx, dy, wheel`) | `buttons, dx, dy, wheel, 0` |
+| 5 (already the output layout) | unchanged |
+
+`dx`, `dy`, `wheel`, and `pan` are signed 8-bit values. `pan` is always 0 from
+host capture because the boot/IntelliMouse reports carry no horizontal-wheel
+byte. A mouse interface that declares `bInterfaceProtocol = none` is claimed
+only when its report descriptor starts with `05 01 09 02` (Usage Page Generic
+Desktop, Usage Mouse) and contains no Report ID item; a report-ID device would
+prepend an extra byte that this layout cannot represent, so it is left unarmed
+and counted as an unsupported mount.
+
+Keyboard and mouse share one bounded capture FIFO in arrival order, so RECORD
+preserves the interleaving of keys and pointer motion. The capture timestamp is
+sampled at the same TinyUSB host callback boundary for both. Reports whose
+length is not 3, 4, or 5 are counted invalid and reception is re-armed so one
+malformed transfer cannot stop the mouse.
+
+The mouse adapter lives in `pico/src/hid_mouse_host.c`; the keyboard adapter in
+`pico/src/hid_keyboard_host.c` owns the single global TinyUSB host callback
+surface and delegates mouse interfaces to it.
+
 ## Mode semantics and payloads
 
-- PASS forwards each physical Boot Keyboard report to the PC and emits no
+- PASS forwards each physical Boot Keyboard or relative-mouse report to the PC
+  (keyboard on interface 0, relative mouse on interface 1) and emits no
   `RECORD_EVENT`.
-- RECORD timestamps each valid 8-byte report at the Pico USB-host callback and
-  emits `RECORD_EVENT` to Zero, sent exactly once per report and unaffected
-  by PC-side HID busy/retry state, and also forwards it to the PC exactly as
-  PASS does, retrying against a busy HID endpoint.
+- RECORD timestamps each valid report (8-byte keyboard, 5-byte relative mouse,
+  6-byte absolute mouse) at the Pico USB-host callback and emits `RECORD_EVENT`
+  to Zero, sent exactly once per report and unaffected by PC-side HID
+  busy/retry state, and also forwards it to the PC exactly as PASS does,
+  retrying against a busy HID endpoint.
 - ARMED and PLAYING block physical reports. PLAY_START is valid only in ARMED;
   it samples a Pico epoch, arms the absolute-deadline playback scheduler
   against it, and enters PLAYING. An empty queue finishes only after
@@ -116,15 +154,22 @@ of hanging forever.
 | `PLAY_START` | ARMED | PLAYING |
 | `PLAY_ABORT` | ARMED, PLAYING | ARMED with reason `ABORTED` |
 
-`RECORD_EVENT` is `timestamp_us u64 LE`, `report_len u8` (8 for the physical
-keyboard that the PIO-USB host captures), then the report.
-`QUEUE_EVENT` is `offset_us u64 LE`, `report_len u8`, then the report.
-`report_len` selects the HID interface: `8` = Boot Keyboard report,
-`5` = relative mouse (`buttons, dx, dy, wheel, pan`), `6` = absolute mouse
-(`buttons, x u16 LE, y u16 LE, wheel`, logical range 0..32767). The payload
-is therefore 17, 14, or 15 bytes. Absolute mouse uses its own HID interface so
-a pointer position can be set directly without accumulating relative motion;
-offsets are absolute from the Pico playback epoch. `MODE_CHANGED` is
+`RECORD_EVENT` is `timestamp_us u64 LE`, `report_len u8`, then exactly
+`report_len` report bytes. `report_len` is the event-kind discriminator:
+`8` = Boot Keyboard report (17-byte payload, the original v2 layout,
+unchanged), `5` = relative mouse (`buttons, dx, dy, wheel, pan`, 14 bytes),
+`6` = absolute mouse (`buttons, x u16 LE, y u16 LE, wheel`, logical range
+0..32767, 15 bytes). Mouse reports captured from the host are always
+normalized to the 5-byte relative layout before being recorded, so a
+`RECORD_EVENT` never carries the 3/4-byte boot form.
+`QUEUE_EVENT` is `offset_us u64 LE`, `report_len u8`, then the report, with
+the same 8/5/6 meanings. It additionally accepts `report_len = 4` (13-byte
+payload), the boot-mouse form `buttons, dx, dy, wheel`, which Pico pads with a
+zero pan byte to the 5-byte relative layout before queueing; this keeps a
+boot-mouse-shaped feeder from having to know the output descriptor. Absolute
+mouse uses its own HID interface so a pointer position can be set directly
+without accumulating relative motion; offsets are absolute from the Pico
+playback epoch. `MODE_CHANGED` is
 `state u8, reason u8`. `PICO_STATUS` is `state u8` followed by four fault
 flags (RX overflow, hardware error, invalid frame, TX drop). `BUFFER_STATUS`
 is `state u8`, `queued_count u16 LE`, `free_capacity u16 LE`; both counts are
@@ -161,6 +206,12 @@ PLAYING run typically reflects a bounded, expected first-event HID-endpoint
 artifact rather than steady-state scheduling quality; see
 `docs/realtime-design.md` for why, and prefer `p95`/`p99`/`min` when
 assessing real-time performance.
+
+Practical note on the all-release path: entering PASS from a non-PASS state,
+PLAY_ABORT, and any fault that enters ERROR also clear the relative-mouse
+buttons (a 5-byte zero report) on a best-effort basis. The keyboard report
+remains authoritative for the safety state machine's SENT/BLOCKED result, so a
+busy mouse endpoint can never delay or block key release.
 
 `PLAY_UNDERRUN` is 10 bytes: `elapsed_offset_us u64 LE`, the elapsed offset
 from the unchanged Pico playback epoch when the open sequence first became

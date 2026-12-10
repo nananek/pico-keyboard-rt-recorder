@@ -3,6 +3,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "hid_mouse_device.h"
+
 static int failures;
 
 #define CHECK(condition)                                                        \
@@ -98,9 +100,54 @@ static void test_clear_discards_queued_events(void) {
     CHECK(event.offset_us == 3u);
 }
 
+static void test_mouse_reports_and_boot_form_padding(void) {
+    pico_playback_queue_t queue;
+    pico_playback_queue_event_t event;
+
+    pico_playback_queue_init(&queue);
+
+    // 4-byte boot-mouse (buttons, dx, dy, wheel) is padded to the 5-byte
+    // relative layout so playback always targets the right descriptor.
+    const uint8_t boot[PICO_HID_MOUSE_BOOT_WHEEL_REPORT_LEN] = {
+        0x02u, 0x10u, 0xF0u, 0xFFu,
+    };
+    CHECK(pico_playback_queue_push(&queue, 10u, boot, sizeof(boot)));
+    CHECK(pico_playback_queue_pop(&queue, &event));
+    CHECK(event.report_len == PICO_HID_MOUSE_REL_REPORT_LEN);
+    const uint8_t expected[PICO_HID_MOUSE_REL_REPORT_LEN] = {
+        0x02u, 0x10u, 0xF0u, 0xFFu, 0x00u,
+    };
+    CHECK(memcmp(&event.report, expected, sizeof(expected)) == 0);
+
+    // 5- and 6-byte mouse reports are stored verbatim.
+    const uint8_t relative[PICO_HID_MOUSE_REL_REPORT_LEN] = {
+        0x01u, 0x01u, 0x02u, 0x03u, 0x04u,
+    };
+    const uint8_t absolute[PICO_HID_MOUSE_ABS_REPORT_LEN] = {
+        0x02u, 0x34u, 0x12u, 0x78u, 0x56u, 0xFFu,
+    };
+    CHECK(pico_playback_queue_push(&queue, 20u, relative, sizeof(relative)));
+    CHECK(pico_playback_queue_push(&queue, 30u, absolute, sizeof(absolute)));
+    CHECK(pico_playback_queue_pop(&queue, &event));
+    CHECK(event.report_len == PICO_HID_MOUSE_REL_REPORT_LEN);
+    CHECK(memcmp(&event.report, relative, sizeof(relative)) == 0);
+    CHECK(pico_playback_queue_pop(&queue, &event));
+    CHECK(event.report_len == PICO_HID_MOUSE_ABS_REPORT_LEN);
+    CHECK(memcmp(&event.report, absolute, sizeof(absolute)) == 0);
+
+    // The bare 3-byte boot mouse form is not accepted on the wire.
+    const uint8_t boot_no_wheel[PICO_HID_MOUSE_BOOT_REPORT_LEN] = {
+        0x01u, 0x02u, 0x03u,
+    };
+    CHECK(!pico_playback_queue_push(
+        &queue, 40u, boot_no_wheel, sizeof(boot_no_wheel)));
+    CHECK(pico_playback_queue_count(&queue) == 0u);
+}
+
 int main(void) {
     test_preserves_offset_and_report();
     test_rejects_invalid_input_without_partial_event();
+    test_mouse_reports_and_boot_form_padding();
     test_bounded_fifo_order_and_capacity_accounting();
     test_clear_discards_queued_events();
     return failures == 0 ? 0 : 1;

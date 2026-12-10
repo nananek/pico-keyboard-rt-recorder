@@ -5,6 +5,8 @@
 #include "pico/time.h"
 #include "tusb.h"
 
+#include "hid_mouse_host.h"
+
 typedef struct {
     pico_keyboard_capture_t *capture;
     pico_mode_state_t *mode;
@@ -49,8 +51,14 @@ void tuh_hid_mount_cb(
     uint8_t instance,
     const uint8_t *report_desc,
     uint16_t desc_len) {
-    (void)report_desc;
-    (void)desc_len;
+    // TinyUSB exposes exactly one global mount callback for the whole host
+    // stack, so this adapter is the dispatcher: relative-mouse interfaces go
+    // to the mouse adapter first and never touch keyboard capture state. Both
+    // interfaces can therefore be armed at once even on one composite device.
+    if (pico_hid_mouse_host_mount_cb(
+            dev_addr, instance, report_desc, desc_len)) {
+        return;
+    }
 
     if (tuh_hid_interface_protocol(dev_addr, instance) !=
         HID_ITF_PROTOCOL_KEYBOARD) {
@@ -74,6 +82,8 @@ void tuh_hid_mount_cb(
 }
 
 void tuh_hid_umount_cb(uint8_t dev_addr, uint8_t instance) {
+    pico_hid_mouse_host_umount_cb(dev_addr, instance);
+
     if (!host_state.mounted || host_state.dev_addr != dev_addr ||
         host_state.instance != instance) {
         return;
@@ -88,6 +98,14 @@ void tuh_hid_report_received_cb(
     uint8_t instance,
     const uint8_t *report,
     uint16_t report_len) {
+    // The mouse adapter answers only for its own armed interface; anything
+    // else (including a stale report after unmount) falls through to the
+    // keyboard path, whose own device/instance guard then decides.
+    if (pico_hid_mouse_host_report_received_cb(
+            dev_addr, instance, report, report_len)) {
+        return;
+    }
+
     const uint64_t timestamp_us = time_us_64();
 
     if (!host_state.mounted || host_state.dev_addr != dev_addr ||

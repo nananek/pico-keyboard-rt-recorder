@@ -20,6 +20,10 @@ build_and_run hid_boot_keyboard \
     "$test_root/../src/hid_boot_keyboard.c" \
     "$test_root/hid_boot_keyboard_test.c"
 
+build_and_run hid_report \
+    "$test_root/../src/hid_report.c" \
+    "$test_root/hid_report_test.c"
+
 build_and_run hardware_config \
     -DBOARD_TUD_RHPORT=0 \
     -DBOARD_TUH_RHPORT=1 \
@@ -28,10 +32,12 @@ build_and_run hardware_config \
 
 build_and_run keyboard_capture \
     "$test_root/../src/keyboard_capture.c" \
+    "$test_root/../src/hid_report.c" \
     "$test_root/keyboard_capture_test.c"
 
 build_and_run playback_queue \
     "$test_root/../src/playback_queue.c" \
+    "$test_root/../src/hid_report.c" \
     "$test_root/playback_queue_test.c"
 
 build_and_run uart_protocol \
@@ -53,6 +59,7 @@ build_and_run safety_release \
 
 build_and_run main_dispatch \
     "$test_root/../src/keyboard_capture.c" \
+    "$test_root/../src/hid_report.c" \
     "$test_root/../src/mode_state.c" \
     "$test_root/../src/physical_report_dispatch.c" \
     "$test_root/../src/safety_release.c" \
@@ -61,17 +68,32 @@ build_and_run main_dispatch \
 "$compiler" -std=c11 -Wall -Wextra -Werror \
     -I"$test_root/stubs" -I"$include_root" \
     "$test_root/../src/keyboard_capture.c" \
+    "$test_root/../src/hid_report.c" \
     "$test_root/../src/mode_state.c" \
     "$test_root/../src/hid_keyboard_host.c" \
+    "$test_root/../src/hid_mouse_host.c" \
     "$test_root/hid_keyboard_host_test.c" \
     -o "$test_directory/hid_keyboard_host"
 "$test_directory/hid_keyboard_host"
+
+# The mouse adapter shares the TinyUSB host callback surface with the keyboard
+# adapter, so it is linked against the same pico/time.h and tusb.h stubs.
+"$compiler" -std=c11 -Wall -Wextra -Werror \
+    -I"$test_root/stubs" -I"$include_root" \
+    "$test_root/../src/keyboard_capture.c" \
+    "$test_root/../src/hid_report.c" \
+    "$test_root/../src/mode_state.c" \
+    "$test_root/../src/hid_mouse_host.c" \
+    "$test_root/hid_mouse_host_test.c" \
+    -o "$test_directory/hid_mouse_host"
+"$test_directory/hid_mouse_host"
 
 # Needs the pico/time.h alarm-API fakes under stubs/, like hid_keyboard_host
 # above.
 "$compiler" -std=c11 -Wall -Wextra -Werror \
     -I"$test_root/stubs" -I"$include_root" \
     "$test_root/../src/playback_queue.c" \
+    "$test_root/../src/hid_report.c" \
     "$test_root/../src/playback_scheduler.c" \
     "$test_root/playback_scheduler_test.c" \
     -o "$test_directory/playback_scheduler"

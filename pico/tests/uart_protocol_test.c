@@ -2,6 +2,9 @@
 
 #include <stdio.h>
 
+#include "hid_boot_keyboard.h"
+#include "hid_mouse_device.h"
+
 static int failures;
 
 #define CHECK(condition)                                                        \
@@ -149,11 +152,84 @@ static void test_queue_command_state_guard(void) {
         PICO_UART_PLAY_START, PICO_UART_MODE_ARMED));
 }
 
+static void test_report_event_payload_lengths(void) {
+    pico_uart_frame_t frame = {
+        .version = PICO_UART_PROTOCOL_VERSION,
+        .type = PICO_UART_RECORD_EVENT,
+        .payload_len = 17u,
+        .payload = {0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u,
+                    PICO_HID_BOOT_KEYBOARD_REPORT_LEN},
+    };
+    CHECK(pico_uart_frame_payload_valid(&frame));
+
+    // The 17-byte keyboard record is unchanged; mouse records use the same
+    // 9-byte header with a shorter report and are selected by report_len.
+    frame.payload_len = 14u;
+    frame.payload[8] = PICO_HID_MOUSE_REL_REPORT_LEN;
+    CHECK(pico_uart_frame_payload_valid(&frame));
+    frame.payload_len = 15u;
+    frame.payload[8] = PICO_HID_MOUSE_ABS_REPORT_LEN;
+    CHECK(pico_uart_frame_payload_valid(&frame));
+
+    // The 4-byte boot-mouse form is an input-only convenience and must never
+    // appear on the Pico-to-Zero record stream.
+    frame.payload_len = 13u;
+    frame.payload[8] = PICO_HID_MOUSE_BOOT_WHEEL_REPORT_LEN;
+    CHECK(!pico_uart_frame_payload_valid(&frame));
+
+    // report_len and payload_len must agree in both directions.
+    frame.payload_len = 14u;
+    frame.payload[8] = PICO_HID_BOOT_KEYBOARD_REPORT_LEN;
+    CHECK(!pico_uart_frame_payload_valid(&frame));
+    frame.payload_len = 16u;
+    frame.payload[8] = PICO_HID_BOOT_KEYBOARD_REPORT_LEN;
+    CHECK(!pico_uart_frame_payload_valid(&frame));
+    frame.payload_len = 9u;
+    frame.payload[8] = PICO_HID_MOUSE_REL_REPORT_LEN;
+    CHECK(!pico_uart_frame_payload_valid(&frame));
+}
+
+static void test_queue_event_payload_lengths(void) {
+    pico_uart_frame_t frame = {
+        .version = PICO_UART_PROTOCOL_VERSION,
+        .type = PICO_UART_QUEUE_EVENT,
+        .payload_len = 17u,
+        .payload = {0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u,
+                    PICO_HID_BOOT_KEYBOARD_REPORT_LEN},
+    };
+    CHECK(pico_uart_frame_payload_valid(&frame));
+
+    frame.payload_len = 14u;
+    frame.payload[8] = PICO_HID_MOUSE_REL_REPORT_LEN;
+    CHECK(pico_uart_frame_payload_valid(&frame));
+    frame.payload_len = 15u;
+    frame.payload[8] = PICO_HID_MOUSE_ABS_REPORT_LEN;
+    CHECK(pico_uart_frame_payload_valid(&frame));
+
+    // QUEUE_EVENT additionally tolerates the 4-byte boot-mouse form; the
+    // playback queue pads it to the 5-byte relative layout.
+    frame.payload_len = 13u;
+    frame.payload[8] = PICO_HID_MOUSE_BOOT_WHEEL_REPORT_LEN;
+    CHECK(pico_uart_frame_payload_valid(&frame));
+
+    // The bare 3-byte boot mouse form is not part of the contract.
+    frame.payload_len = 12u;
+    frame.payload[8] = PICO_HID_MOUSE_BOOT_REPORT_LEN;
+    CHECK(!pico_uart_frame_payload_valid(&frame));
+
+    // Len must match the declared report length.
+    frame.payload_len = 14u;
+    frame.payload[8] = PICO_HID_MOUSE_BOOT_WHEEL_REPORT_LEN;
+    CHECK(!pico_uart_frame_payload_valid(&frame));
+}
+
 int main(void) {
     test_encode_decode_and_crc();
     test_decode_rejects_frame_errors();
     test_command_payload_and_type_rules();
     test_playback_scheduler_message_payloads();
+    test_report_event_payload_lengths();
+    test_queue_event_payload_lengths();
     test_queue_command_state_guard();
     return failures == 0 ? 0 : 1;
 }

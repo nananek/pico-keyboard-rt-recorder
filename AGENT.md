@@ -31,12 +31,13 @@ feeds the queue, and controls the UI. The boundary is framed binary UART0
 - The main loop validates version 2, length, CRC, direction, and payload before
   queueing commands. Invalid input cannot directly change state.
 - States are PASS, RECORD, ARMED, PLAYING, and ERROR. PASS and RECORD both
-  forward physical reports to the PC via HID; RECORD additionally timestamps
-  each report and sends it to Zero as `RECORD_EVENT`, sent exactly once per
-  report regardless of HID busy/retry state. ARMED/PLAYING/ERROR block
-  physical reports.
+  forward physical reports (Boot Keyboard and relative mouse) to the PC via
+  HID; RECORD additionally timestamps each report and sends it to Zero as
+  `RECORD_EVENT`, sent exactly once per report regardless of HID busy/retry
+  state. ARMED/PLAYING/ERROR block physical reports.
 - Every successful state change, abort, and fault that enters ERROR clears stale
-  physical input and sends an all-keys-release report. PASS waits for a fresh
+  physical input and sends an all-keys-release report (plus a best-effort
+  mouse-button release). PASS waits for a fresh
   host report after release; an idempotent `MODE_SET(PASS)` leaves current input
   untouched.
 - UART faults and malformed frames enter ERROR outside PASS. ERROR recovers only
@@ -49,8 +50,11 @@ feeds the queue, and controls the UI. The boundary is framed binary UART0
 - `QUEUE_EVENT` carries an absolute future offset from the Pico epoch.
 - Persist recordings as relative `dt_us`; expand to absolute offsets before
   queueing.
-- Version-2 messages carry an explicit report length while current Boot
-  Keyboard reports remain 8-byte/6KRO.
+- Version-2 messages carry an explicit report length: Boot Keyboard reports
+  remain 8-byte/6KRO, relative mouse reports are 5 bytes, and absolute mouse
+  reports are 6 bytes. The PIO-USB host normalizes a captured boot mouse (3 or
+  4 bytes) to the 5-byte relative layout before capture, so `report_len` alone
+  selects the HID interface everywhere above the host adapter.
 
 ## Implementation and verification
 

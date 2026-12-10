@@ -39,8 +39,9 @@ per Issue #26:
   wrong bit near the end of a byte.
 - **RECORD-mode capture jitter:** `pico/src/main.c`'s main loop calls
   `tud_task()`/`tuh_task()` once per iteration -- this is where
-  `time_us_64()` is sampled, at `hid_keyboard_host.c:91`, the first line of
-  `tuh_hid_report_received_cb`. Before Issue #26, every non-PLAYING mode
+  `time_us_64()` is sampled, at the top of `tuh_hid_report_received_cb` in
+  both host adapters (`hid_keyboard_host.c`, `hid_mouse_host.c`), so keyboard
+  and mouse capture use the same boundary. Before Issue #26, every non-PLAYING mode
   slept `sleep_ms(1u)` between iterations, bounding this codebase's own
   scheduling jitter at up to ~1ms per captured event. RECORD now sleeps
   `PICO_RECORD_LOOP_INTERVAL_US` (200us, `pico/include/hardware_config.h`)

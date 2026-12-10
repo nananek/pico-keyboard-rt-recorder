@@ -2,13 +2,18 @@
 #define PICO_KEYBOARD_RT_PHYSICAL_REPORT_DISPATCH_H
 
 #include <stdbool.h>
+#include <stddef.h>
 
 #include "keyboard_capture.h"
 #include "mode_state.h"
 
+// Receives the head report as raw bytes plus its length, so one callback can
+// serve every physical report kind (8-byte keyboard, 5-byte relative mouse,
+// 6-byte absolute mouse) and route by length at the HID layer.
 typedef bool (*pico_physical_report_send_t)(
     void *user,
-    const pico_hid_boot_keyboard_report_t *report);
+    const uint8_t *report,
+    size_t report_len);
 typedef void (*pico_record_event_send_t)(
     void *user,
     const pico_keyboard_capture_event_t *event);

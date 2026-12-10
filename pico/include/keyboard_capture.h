@@ -6,14 +6,25 @@
 #include <stdint.h>
 
 #include "hid_boot_keyboard.h"
+#include "hid_report.h"
 
 enum {
-    PICO_KEYBOARD_CAPTURE_CAPACITY = 16u,
+    // 64 slots (24 bytes each, ~1.5KB of RP2350 SRAM) so a 1000Hz mouse plus a
+    // simultaneously typing keyboard cannot overflow the handoff between
+    // consecutive main-loop dispatches. Dropping input is worse than a few
+    // microseconds of extra latency for this project (see AGENT.md), so the
+    // FIFO is sized for burst headroom rather than the bare minimum.
+    PICO_KEYBOARD_CAPTURE_CAPACITY = 64u,
 };
 
 typedef struct {
     uint64_t timestamp_us;
+    // Keyboard, relative mouse, or absolute mouse. Kept alongside report_len
+    // so consumers can branch on the kind without re-deriving it.
+    pico_hid_report_kind_t kind;
     uint8_t report_len;
+    // Wide enough for an 8-byte Boot Keyboard report; mouse reports occupy the
+    // leading bytes. Always read through report_len, never as a keyboard.
     pico_hid_boot_keyboard_report_t report;
 } pico_keyboard_capture_event_t;
 
@@ -25,6 +36,9 @@ typedef struct {
 
 // TinyUSB host callbacks and the consumer both run from the main loop in this
 // phase, so this bounded FIFO deliberately has no cross-core synchronization.
+// It carries every physical report from the PIO-USB host -- keyboard and
+// relative mouse -- in arrival order, which is also the order RECORD and
+// playback must preserve.
 typedef struct {
     pico_keyboard_capture_event_t events[PICO_KEYBOARD_CAPTURE_CAPACITY];
     size_t read_index;
@@ -44,6 +58,9 @@ void pico_keyboard_capture_init(pico_keyboard_capture_t *capture);
 void pico_keyboard_capture_clear(pico_keyboard_capture_t *capture);
 
 // Records every valid report, including duplicates and all-zero releases.
+// Accepts an 8-byte Boot Keyboard report, a 5-byte relative mouse report, or a
+// 6-byte absolute mouse report; anything else is counted invalid. Mouse reports
+// must already be normalized by the host adapter.
 // Returns false for invalid input or when the bounded handoff is full.
 bool pico_keyboard_capture_push(
     pico_keyboard_capture_t *capture,

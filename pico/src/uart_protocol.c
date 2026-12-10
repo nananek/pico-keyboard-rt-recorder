@@ -2,6 +2,9 @@
 
 #include <string.h>
 
+#include "hid_boot_keyboard.h"
+#include "hid_mouse_device.h"
+
 uint16_t pico_uart_crc16(const uint8_t *data, size_t length) {
     uint16_t crc = 0xFFFFu;
     if (data == NULL) {
@@ -131,18 +134,42 @@ bool pico_uart_frame_payload_valid(const pico_uart_frame_t *frame) {
             // than treating it as transport corruption.
             return frame->payload_len == 1u;
         case PICO_UART_QUEUE_EVENT:
-            // 8 バイトのキーボードレポートか、4 バイトのマウスレポート。
             // ペイロード長は offset(8) + len(1) + レポート長。
+            // 8 = キーボード、5 = 相対マウス、6 = 絶対マウス。4 はブート
+            // マウスのホイール付き形式で、Pico 側で 5 バイトに詰め替える。
             if (frame->payload_len < 9u) {
                 return false;
             }
-            return (frame->payload[8] == 8u && frame->payload_len == 17u) ||
-                   (frame->payload[8] == 5u && frame->payload_len == 14u) ||
-                   (frame->payload[8] == 6u && frame->payload_len == 15u);
+            switch (frame->payload[8]) {
+                case PICO_HID_BOOT_KEYBOARD_REPORT_LEN:
+                    return frame->payload_len == 17u;
+                case PICO_HID_MOUSE_BOOT_WHEEL_REPORT_LEN:
+                    return frame->payload_len == 13u;
+                case PICO_HID_MOUSE_REL_REPORT_LEN:
+                    return frame->payload_len == 14u;
+                case PICO_HID_MOUSE_ABS_REPORT_LEN:
+                    return frame->payload_len == 15u;
+                default:
+                    return false;
+            }
         case PICO_UART_PLAY_STARTED:
             return frame->payload_len == 8u;
         case PICO_UART_RECORD_EVENT:
-            return frame->payload_len == 17u && frame->payload[8] == 8u;
+            // Pico は取り込み時に必ず 5 バイトの相対マウスへ正規化するので、
+            // 記録側に 3/4 バイト形式は現れない。
+            if (frame->payload_len < 9u) {
+                return false;
+            }
+            switch (frame->payload[8]) {
+                case PICO_HID_BOOT_KEYBOARD_REPORT_LEN:
+                    return frame->payload_len == 17u;
+                case PICO_HID_MOUSE_REL_REPORT_LEN:
+                    return frame->payload_len == 14u;
+                case PICO_HID_MOUSE_ABS_REPORT_LEN:
+                    return frame->payload_len == 15u;
+                default:
+                    return false;
+            }
         case PICO_UART_MODE_CHANGED:
             return frame->payload_len == 2u;
         case PICO_UART_PICO_STATUS:

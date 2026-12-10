@@ -5,7 +5,19 @@
 `sh pico/tests/run-host-tests.sh` builds with `-Wall -Wextra -Werror` and runs
 the report layout, pin contract, capture FIFO, playback queue, playback
 scheduler, UART protocol/CRC, UART ring and parser, mode transition, and host
-adapter tests. These cover split frames, bad magic/version/length/CRC,
+adapter tests. The host adapter tests cover the shared TinyUSB callback
+surface: the keyboard adapter owns the global callbacks, delegates a relative
+mouse to the mouse adapter, and both interfaces stay armed at the same time on
+one composite device. The mouse adapter test covers boot-protocol selection,
+3/4/5-byte boot-mouse normalization into the 5-byte relative layout, rejection
+of unmappable lengths (with reception still re-armed), protocol-none mouse
+descriptor recognition (including refusing report-ID devices), the ARMED mode
+gate, foreign dev/instance reports, unmount, and receive-error accounting. The
+report-kind test pins the 8/5/6 length-to-kind mapping, and the UART protocol
+test covers the `RECORD_EVENT` (17/14/15 bytes) and `QUEUE_EVENT` (17/14/15
+plus the 4-byte boot-mouse 13-byte form) payload boundaries, while the playback
+queue test covers padding that 4-byte form to 5 bytes. These also cover split
+frames, bad magic/version/length/CRC,
 unknown direction/type, ring order and overflow, command/TX-ring saturation,
 idempotent MODE_SET, invalid targets/transitions, all-release retry/queue
 clearing, and physical input blocking. The playback queue test covers FIFO
@@ -215,7 +227,7 @@ into the normal loop like the other opt-in diagnostic builds below.
     of playback state.
 15. In RECORD (Issue #4 capture/pass-through latency diagnostics), hold the
     native HID endpoint busy (e.g. block the PC-side driver) while sending
-    more physical key events than the 16-entry capture FIFO can hold; both
+    more physical key/mouse events than the 64-entry capture FIFO can hold; both
     PC forwarding and `RECORD_EVENT` emission share this one FIFO, so an
     overflow here means an event reaches neither sink. Confirm the events
     that do fit still forward to the PC and record via `RECORD_EVENT` once

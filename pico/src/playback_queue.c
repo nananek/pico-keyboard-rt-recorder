@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "hid_mouse_device.h"
+#include "hid_report.h"
 
 void pico_playback_queue_init(pico_playback_queue_t *queue) {
     if (queue == NULL) {
@@ -26,10 +27,22 @@ bool pico_playback_queue_push(
     uint64_t offset_us,
     const uint8_t *report,
     size_t report_len) {
-    if (queue == NULL || report == NULL ||
-        !(report_len == PICO_HID_BOOT_KEYBOARD_REPORT_LEN ||
-          report_len == PICO_HID_MOUSE_REL_REPORT_LEN ||
-          report_len == PICO_HID_MOUSE_ABS_REPORT_LEN)) {
+    if (queue == NULL || report == NULL) {
+        return false;
+    }
+
+    // A 4-byte boot-mouse report (buttons, dx, dy, wheel) has no pan byte, so
+    // pad it into the 5-byte relative layout the HID output descriptor uses.
+    // This is the only length the queue normalizes; everything else is stored
+    // verbatim so keyboard and absolute-mouse events keep their exact wire
+    // shape.
+    uint8_t padded_rel_mouse[PICO_HID_MOUSE_REL_REPORT_LEN] = {0u};
+    if (report_len == PICO_HID_MOUSE_BOOT_WHEEL_REPORT_LEN) {
+        memcpy(padded_rel_mouse, report, report_len);
+        report = padded_rel_mouse;
+        report_len = PICO_HID_MOUSE_REL_REPORT_LEN;
+    } else if (pico_hid_report_kind_from_len(report_len) ==
+               PICO_HID_REPORT_KIND_INVALID) {
         return false;
     }
 

@@ -29,7 +29,9 @@ bool pico_keyboard_capture_push(
         return false;
     }
 
-    if (report == NULL || report_len != PICO_HID_BOOT_KEYBOARD_REPORT_LEN) {
+    const pico_hid_report_kind_t kind =
+        pico_hid_report_kind_from_len(report_len);
+    if (report == NULL || kind == PICO_HID_REPORT_KIND_INVALID) {
         ++capture->stats.invalid;
         return false;
     }
@@ -42,8 +44,12 @@ bool pico_keyboard_capture_push(
     pico_keyboard_capture_event_t *event =
         &capture->events[capture->write_index];
     event->timestamp_us = timestamp_us;
+    event->kind = kind;
     event->report_len = (uint8_t)report_len;
-    memcpy(&event->report, report, sizeof(event->report));
+    // Zero the unused tail so a shorter mouse report can never expose bytes
+    // left over from the previous keyboard event.
+    memset(&event->report, 0, sizeof(event->report));
+    memcpy(&event->report, report, report_len);
 
     capture->write_index =
         (capture->write_index + 1u) % PICO_KEYBOARD_CAPTURE_CAPACITY;

@@ -24,7 +24,9 @@ void pico_physical_report_dispatch(
             if (!hid_output_ready || send_pass_report == NULL) {
                 return;
             }
-            if (!send_pass_report(user, &event.report)) {
+            if (!send_pass_report(
+                    user, (const uint8_t *)&event.report,
+                    (size_t)event.report_len)) {
                 return;
             }
             // No producer runs concurrently with this main-loop consumer, so
@@ -40,7 +42,9 @@ void pico_physical_report_dispatch(
         return;
     }
     while (pico_keyboard_capture_peek(capture, &event)) {
-        if (!send_pass_report(user, &event.report)) {
+        if (!send_pass_report(
+                user, (const uint8_t *)&event.report,
+                (size_t)event.report_len)) {
             return;
         }
         // No producer runs concurrently with this main-loop consumer, so the

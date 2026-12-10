@@ -7,8 +7,11 @@ safety state. The Zero supplies framed future events and mode commands.
 
 ## Current status
 
-The firmware has a Pico-PIO-USB Boot Keyboard host on **GP12 D+ / GP13 D-**,
-the native HID device, and a binary UART0 transport on **GP0 TX / GP1 RX**.
+The firmware has a Pico-PIO-USB Boot Keyboard and relative-mouse host on **GP12
+D+ / GP13 D-**, the native HID device (keyboard + relative + absolute mouse
+interfaces), and a binary UART0 transport on **GP0 TX / GP1 RX**. Mouse reports
+are normalized to a 5-byte relative layout at the host callback, so PASS,
+RECORD, and playback all dispatch on `report_len` alone.
 UART RX interrupt work is bounded to FIFO draining into a byte ring. The main
 loop validates version-2 frames and CRC, handles `MODE_SET (0x87)`, emits
 `MODE_CHANGED (0x0B)`, and enforces PASS/RECORD/ARMED/PLAYING/ERROR safety

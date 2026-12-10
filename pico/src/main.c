@@ -9,7 +9,9 @@
 #include "hid_keyboard_device.h"
 #include "hid_mouse_device.h"
 #include "hid_keyboard_host.h"
+#include "hid_mouse_host.h"
 #include "hid_boot_keyboard.h"
+#include "hid_report.h"
 #include "hardware_config.h"
 #include "keyboard_capture.h"
 #include "mode_state.h"
@@ -42,6 +44,15 @@ static void mode_all_release(void *user) {
 
 static bool send_all_keys_release(void *user) {
     (void)user;
+    // A held mouse button is as unsafe as a held key, so the all-release path
+    // also clears the relative-mouse buttons. Best-effort by design: the
+    // keyboard report stays authoritative for the safety state machine's
+    // SENT/BLOCKED result, because a mouse interface that is absent or busy
+    // must never block key release. If the mouse endpoint is busy at that
+    // instant the zero report is dropped; button state then self-corrects with
+    // the next forwarded mouse report (a physical release generates one) as
+    // soon as PASS forwarding resumes.
+    (void)pico_hid_mouse_send_release();
     return pico_hid_keyboard_send_all_keys_release();
 }
 
@@ -94,32 +105,34 @@ static void send_record_event(
     void *user,
     const pico_keyboard_capture_event_t *event) {
     (void)user;
-    uint8_t payload[17];
+    // 17 bytes for a keyboard event (unchanged v2 layout), 14 or 15 for a
+    // relative or absolute mouse event: timestamp_us u64 LE, report_len u8,
+    // then exactly report_len report bytes. report_len remains the event-kind
+    // discriminator, exactly as it already is for QUEUE_EVENT.
+    uint8_t payload[9u + PICO_HID_BOOT_KEYBOARD_REPORT_LEN];
     write_u64_le(payload, event->timestamp_us);
     payload[8] = event->report_len;
-    memcpy(payload + 9u, &event->report, sizeof(event->report));
+    memcpy(payload + 9u, &event->report, event->report_len);
     (void)pico_uart_transport_queue_frame(
-        &uart_transport, PICO_UART_RECORD_EVENT, payload, sizeof(payload));
+        &uart_transport, PICO_UART_RECORD_EVENT, payload,
+        9u + event->report_len);
 }
 
-static bool send_kb_report(
-    void *user,
-    const pico_hid_boot_keyboard_report_t *report) {
-    (void)user;
-    return pico_hid_keyboard_send_boot_report(report);
-}
-
-// 再生キューはキーボード (8 バイト) とマウス (4 バイト) を同じ経路で流す。
-static bool send_playback_report(
+// PASS forwarding and playback dispatch share one router: report_len selects
+// the native HID interface (8 = Boot Keyboard, 5 = relative mouse, 6 = absolute
+// mouse) -- the same discriminator the UART protocol uses. Keyboard and mouse
+// therefore share the capture FIFO and the playback queue without a per-kind
+// branch anywhere above this point.
+static bool send_hid_report(
     void *user,
     const uint8_t *report,
     size_t report_len) {
     (void)user;
-    if (report_len == PICO_HID_MOUSE_REL_REPORT_LEN ||
-        report_len == PICO_HID_MOUSE_ABS_REPORT_LEN) {
-        return pico_hid_mouse_send_report(report, report_len);
+    if (pico_hid_report_kind_from_len(report_len) ==
+        PICO_HID_REPORT_KIND_KEYBOARD) {
+        return pico_hid_keyboard_send_report(report, report_len);
     }
-    return pico_hid_keyboard_send_report(report, report_len);
+    return pico_hid_mouse_send_report(report, report_len);
 }
 
 // The scheduler's on_complete callback. Fires exactly once per playback run,
@@ -238,10 +251,12 @@ static void dispatch_queue_command(const pico_uart_frame_t *frame) {
             }
             break;
         case PICO_UART_QUEUE_EVENT: {
-            /* offset_us u64 LE, report_len u8 (8), then the 8-byte report:
-             * the same 17-byte shape as RECORD_EVENT, mirrored in direction.
-             * The transport layer already guarantees this shape (17 bytes,
-             * payload[8] == 8) before a command reaches dispatch. */
+            /* offset_us u64 LE, report_len u8, then the report: the same
+             * shape as RECORD_EVENT, mirrored in direction. report_len selects
+             * the HID interface (8 keyboard, 5 relative mouse, 6 absolute
+             * mouse; 4 is accepted as the boot-mouse form and padded to 5 by
+             * the queue). The transport layer already guarantees one of those
+             * shapes before a command reaches dispatch. */
             const uint64_t offset_us = read_u64_le(frame->payload);
             if (!pico_playback_queue_push(&playback_queue, offset_us,
                                           frame->payload + 9u,
@@ -380,7 +395,7 @@ int main(void) {
     };
     pico_mode_state_init(&mode_state, &callbacks);
     const pico_playback_scheduler_callbacks_t scheduler_callbacks = {
-        .send_report = send_playback_report,
+        .send_report = send_hid_report,
         .on_complete = playback_complete,
         .on_underrun = playback_underrun,
         .on_buffer_available = playback_buffer_available,
@@ -388,6 +403,7 @@ int main(void) {
     };
     pico_playback_scheduler_init(&playback_scheduler, &playback_queue, &scheduler_callbacks);
     pico_hid_keyboard_host_init(&keyboard_capture, &mode_state);
+    pico_hid_mouse_host_init(&keyboard_capture, &mode_state);
     pico_uart_transport_hw_init(&uart_transport);
 #if PICO_PLAYBACK_SCHED_TEST
     pico_playback_test_source_init(&mode_state, &playback_queue, &playback_scheduler);
@@ -424,7 +440,7 @@ int main(void) {
             &safety_release, send_all_keys_release, NULL);
         pico_physical_report_dispatch(
             &keyboard_capture, &mode_state,
-            release_result == PICO_SAFETY_RELEASE_READY, send_kb_report,
+            release_result == PICO_SAFETY_RELEASE_READY, send_hid_report,
             send_record_event, NULL);
         pico_playback_scheduler_task(&playback_scheduler);
         if (playback_flow_control_fault) {

@@ -42,7 +42,11 @@
 #define CFG_TUH_DEVICE_MAX 1
 #define CFG_TUH_ENUMERATION_BUFSIZE 256
 
-#define CFG_TUH_HID 1
+// Max HID interfaces per device. 1 was enough for a keyboard-only host; a
+// keyboard+mouse combo (or a KVM exposing both) needs 2 so TinyUSB enumerates
+// and arms the mouse interface as well. Still no hub support, so this does not
+// increase the number of USB devices.
+#define CFG_TUH_HID 2
 #define CFG_TUH_HID_EPIN_BUFSIZE 64
 #define CFG_TUH_HID_EPOUT_BUFSIZE 64
 #define CFG_TUH_HUB 0
