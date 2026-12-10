@@ -22,12 +22,18 @@ void pico_physical_report_dispatch(
                 pico_keyboard_capture_mark_head_recorded(capture);
             }
             if (!hid_output_ready || send_pass_report == NULL) {
-                return;
+                // 録音は転送に依存させない: 転送できなくても先頭は進める。
+                // ここで return すると先頭が head_recorded のまま残り、
+                // 以降 RECORD_EVENT が二度と出なくなる。
+                (void)pico_keyboard_capture_pop(capture, &event);
+                continue;
             }
             if (!send_pass_report(
                     user, (const uint8_t *)&event.report,
                     (size_t)event.report_len)) {
-                return;
+                // 転送に失敗しても記録済みの先頭は消費する（記録を止めない）。
+                (void)pico_keyboard_capture_pop(capture, &event);
+                continue;
             }
             // No producer runs concurrently with this main-loop consumer, so
             // the report just accepted by HID is still the head to consume.

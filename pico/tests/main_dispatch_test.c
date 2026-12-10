@@ -170,12 +170,10 @@ int main(void) {
     CHECK(last_record_timestamp == 20u && last_pass_key == 0x05u);
     CHECK(!pico_keyboard_capture_pop(&capture, &event));
 
-    // Case 2 + 3: HID stays busy across several dispatch calls. The head is
-    // retried against HID on every call (pass_sends keeps climbing) but the
-    // RECORD_EVENT for that same head is sent exactly once -- and, per the
-    // pass_sends_at_record_time snapshot taken inside send_record(), before
-    // that first iteration's HID attempt is even made, so recording is
-    // unaffected by the PC-side HID busy/retry state.
+    // Case 2 + 3: HID stays busy. Recording must not be gated by PC-side
+    // forwarding: the head is recorded exactly once and then consumed even
+    // though the HID send failed, so later events keep arriving as
+    // RECORD_EVENT instead of the FIFO head sticking forever.
     pass_sends = 0u;
     record_sends = 0u;
     push_report(&capture, 21u, 0x06u);
@@ -184,18 +182,17 @@ int main(void) {
         &capture, &mode, true, send_pass, send_record, NULL);
     CHECK(record_sends == 1u && pass_sends_at_record_time == 0u);
     CHECK(pass_sends == 1u);
-    CHECK(pico_keyboard_capture_peek(&capture, &event) &&
-          event.report.keycode[0] == 0x06u);
+    CHECK(!pico_keyboard_capture_pop(&capture, &event));
     pico_physical_report_dispatch(
         &capture, &mode, true, send_pass, send_record, NULL);
+    CHECK(record_sends == 1u && pass_sends == 1u);
+
+    // A second event after a failed forward is still recorded (this is the
+    // regression that stalled recording at two events).
+    push_report(&capture, 23u, 0x0au);
     pico_physical_report_dispatch(
         &capture, &mode, true, send_pass, send_record, NULL);
-    CHECK(record_sends == 1u && pass_sends == 3u);
-    CHECK(pico_keyboard_capture_peek(&capture, &event));
-    pass_ready = true;
-    pico_physical_report_dispatch(
-        &capture, &mode, true, send_pass, send_record, NULL);
-    CHECK(record_sends == 1u && pass_sends == 4u);
+    CHECK(record_sends == 2u && last_record_timestamp == 23u);
     CHECK(!pico_keyboard_capture_pop(&capture, &event));
 
     // Case 4: head_recorded must not leak across a mode round-trip, so a
@@ -203,10 +200,11 @@ int main(void) {
     // skipped as if it were the previous session's already-recorded head).
     CHECK(pico_mode_state_handle_mode_set(&mode, PICO_UART_MODE_PASS));
     CHECK(pico_mode_state_handle_mode_set(&mode, PICO_UART_MODE_RECORD));
+    record_sends = 0u;
     push_report(&capture, 22u, 0x07u);
     pico_physical_report_dispatch(
         &capture, &mode, true, send_pass, send_record, NULL);
-    CHECK(record_sends == 2u && last_record_timestamp == 22u);
+    CHECK(record_sends == 1u && last_record_timestamp == 22u);
 
     // A mouse head is recorded too, with report_len 5 selecting the relative
     // interface. The keyboard's 17-byte RECORD_EVENT layout is untouched; a
