@@ -132,23 +132,25 @@ static bool send_hid_report(
     const uint8_t *report,
     size_t report_len) {
     (void)user;
-    // 直前と同一のレポートは送らない。スケジューラが HID ビジー時に同じ先頭
-    // レポートを再試行し、そのたびに TinyUSB が同じ押下を配り直してしまうと、
+    // 直前と同一のキーボードレポートは送らない。スケジューラが HID ビジー時に
+    // 同じ先頭レポートを再試行し、そのたびに TinyUSB が同じ押下を配り直すと、
     // ホスト側は「押し直し」として観測し、保持中のキーが約 30Hz で連打される。
-    // 同一内容の再送は意味がないので、成功扱いで捨てる。
-    if (last_sent_valid && report_len <= sizeof(last_sent_report) &&
+    // なお相対マウスは積算なので、同一値でも必ず送る（ルーレット操作が潰れる）。
+    bool ok;
+    const bool is_keyboard =
+        pico_hid_report_kind_from_len(report_len) == PICO_HID_REPORT_KIND_KEYBOARD;
+    if (is_keyboard && last_sent_valid &&
+        report_len <= sizeof(last_sent_report) &&
         report_len == last_sent_len &&
         memcmp(last_sent_report, report, report_len) == 0) {
         return true;
     }
-    bool ok;
-    if (pico_hid_report_kind_from_len(report_len) ==
-        PICO_HID_REPORT_KIND_KEYBOARD) {
+    if (is_keyboard) {
         ok = pico_hid_keyboard_send_report(report, report_len);
     } else {
         ok = pico_hid_mouse_send_report(report, report_len);
     }
-    if (ok && report_len <= sizeof(last_sent_report)) {
+    if (ok && is_keyboard && report_len <= sizeof(last_sent_report)) {
         memcpy(last_sent_report, report, report_len);
         last_sent_len = report_len;
         last_sent_valid = true;
