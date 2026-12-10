@@ -88,6 +88,18 @@ build_and_run main_dispatch \
     -o "$test_directory/hid_mouse_host"
 "$test_directory/hid_mouse_host"
 
+# Device-side adapter: the tusb.h stub also declares tud_hid_ready() /
+# tud_hid_report(), which this test defines as a recording fake, so it can
+# assert "one call -> exactly one report" and that a busy endpoint is never
+# touched (no retry, no keepalive inside the adapter).
+"$compiler" -std=c11 -Wall -Wextra -Werror \
+    -I"$test_root/stubs" -I"$include_root" \
+    "$test_root/../src/hid_boot_keyboard.c" \
+    "$test_root/../src/hid_keyboard_device.c" \
+    "$test_root/hid_keyboard_device_test.c" \
+    -o "$test_directory/hid_keyboard_device"
+"$test_directory/hid_keyboard_device"
+
 # Needs the pico/time.h alarm-API fakes under stubs/, like hid_keyboard_host
 # above.
 "$compiler" -std=c11 -Wall -Wextra -Werror \

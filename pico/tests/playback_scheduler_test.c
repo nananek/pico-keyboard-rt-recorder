@@ -548,6 +548,91 @@ static void test_full_streaming_queue_grants_credit_after_first_pop(void) {
     CHECK(complete_calls == 0u);
 }
 
+// A held key is encoded as one press event followed, much later, by its
+// release. Exactly one HID report may be submitted for the press, no matter
+// how many main-loop iterations elapse while the queue head is still in the
+// future: the device must never resend "the current state" on its own. The
+// ~30 Hz EV_KEY repetition seen while holding a key is the *host* input
+// layer's autorepeat (Linux emits EV_KEY value=2 from REP_DELAY/REP_PERIOD
+// without a new report arriving), so a periodic resend here would be a bug,
+// not a compatibility requirement.
+static void test_held_key_sends_exactly_one_report_until_release(void) {
+    pico_playback_queue_t queue;
+    pico_playback_scheduler_t scheduler;
+
+    reset_all();
+    send_ready = true;
+    pico_playback_queue_init(&queue);
+    push_event(&queue, 0u, 7u);
+    push_event(&queue, 2000000u, 0u);
+    init_scheduler(&scheduler, &queue);
+    pico_playback_scheduler_mark_sequence_ended(&scheduler);
+
+    const uint64_t epoch = 1000000u;
+    fake_timestamp_us = epoch;
+    pico_playback_scheduler_start(&scheduler, epoch);
+
+    // Two seconds of hold, polled at 1 ms like the busy-polling PLAYING main
+    // loop, with the fake alarm IRQ firing whenever its deadline elapses.
+    for (uint32_t ms = 0u; ms <= 2000u; ++ms) {
+        fire_fake_alarm_if_due();
+        pico_playback_scheduler_task(&scheduler);
+        if (ms < 2000u) {
+            CHECK(sent_count == 1u);
+            CHECK(sent_reports[0].keycode[0] == 7u);
+        }
+        // No underrun (the release is always queued ahead) and no flow-control
+        // credit chatter while the press is held.
+        CHECK(underrun_calls == 0u);
+        CHECK(buffer_available_calls == 0u);
+        // The run only finishes on the iteration that dispatches the release
+        // at the 2 s deadline.
+        CHECK(complete_calls == (ms < 2000u ? 0u : 1u));
+        fake_timestamp_us += 1000u;
+    }
+
+    CHECK(sent_count == 2u);
+    CHECK(sent_reports[0].keycode[0] == 7u);
+    CHECK(sent_reports[1].keycode[0] == 0u);
+    CHECK(complete_calls == 1u && last_reason == PICO_UART_REASON_FINISHED);
+    CHECK(last_metrics.dispatched_count == 2u);
+}
+
+// The same invariant on an open streaming sequence: once the held press has
+// drained and the queue is empty, the scheduler reports one contiguous
+// underrun and keeps polling for the release. It must not resend the press
+// while waiting.
+static void test_open_sequence_hold_does_not_resend_while_empty(void) {
+    pico_playback_queue_t queue;
+    pico_playback_scheduler_t scheduler;
+
+    reset_all();
+    send_ready = true;
+    pico_playback_queue_init(&queue);
+    push_event(&queue, 0u, 7u);
+    init_scheduler(&scheduler, &queue);
+
+    const uint64_t epoch = 1000000u;
+    fake_timestamp_us = epoch;
+    pico_playback_scheduler_start(&scheduler, epoch);
+    pico_playback_scheduler_task(&scheduler);
+
+    CHECK(sent_count == 1u && sent_reports[0].keycode[0] == 7u);
+    CHECK(underrun_calls == 1u);
+    CHECK(pico_playback_scheduler_is_running(&scheduler));
+
+    for (uint32_t ms = 0u; ms < 1000u; ++ms) {
+        fake_timestamp_us += 1000u;
+        pico_playback_scheduler_task(&scheduler);
+        CHECK(sent_count == 1u);
+        CHECK(underrun_calls == 1u);
+    }
+
+    CHECK(sent_reports[0].keycode[0] == 7u);
+    CHECK(complete_calls == 0u);
+    CHECK(pico_playback_scheduler_is_running(&scheduler));
+}
+
 static void test_watchdog_expired(void) {
     pico_playback_queue_t queue;
     pico_playback_scheduler_t scheduler;
@@ -609,6 +694,8 @@ int main(void) {
     test_samples_truncated_beyond_capacity();
     test_streaming_underrun_resumes_without_shifting_deadline();
     test_full_streaming_queue_grants_credit_after_first_pop();
+    test_held_key_sends_exactly_one_report_until_release();
+    test_open_sequence_hold_does_not_resend_while_empty();
     test_watchdog_expired();
     return failures == 0 ? 0 : 1;
 }
