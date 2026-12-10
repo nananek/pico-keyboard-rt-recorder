@@ -7,6 +7,7 @@
 #include "tusb.h"
 
 #include "hid_keyboard_device.h"
+#include "hid_mouse_device.h"
 #include "hid_keyboard_host.h"
 #include "hid_boot_keyboard.h"
 #include "hardware_config.h"
@@ -101,11 +102,23 @@ static void send_record_event(
         &uart_transport, PICO_UART_RECORD_EVENT, payload, sizeof(payload));
 }
 
-static bool send_pass_report(
+static bool send_kb_report(
     void *user,
     const pico_hid_boot_keyboard_report_t *report) {
     (void)user;
     return pico_hid_keyboard_send_boot_report(report);
+}
+
+// 再生キューはキーボード (8 バイト) とマウス (4 バイト) を同じ経路で流す。
+static bool send_playback_report(
+    void *user,
+    const uint8_t *report,
+    size_t report_len) {
+    (void)user;
+    if (report_len == PICO_HID_MOUSE_REPORT_LEN) {
+        return pico_hid_mouse_send_report(report, report_len);
+    }
+    return pico_hid_keyboard_send_report(report, report_len);
 }
 
 // The scheduler's on_complete callback. Fires exactly once per playback run,
@@ -365,7 +378,7 @@ int main(void) {
     };
     pico_mode_state_init(&mode_state, &callbacks);
     const pico_playback_scheduler_callbacks_t scheduler_callbacks = {
-        .send_report = send_pass_report,
+        .send_report = send_playback_report,
         .on_complete = playback_complete,
         .on_underrun = playback_underrun,
         .on_buffer_available = playback_buffer_available,
@@ -409,7 +422,7 @@ int main(void) {
             &safety_release, send_all_keys_release, NULL);
         pico_physical_report_dispatch(
             &keyboard_capture, &mode_state,
-            release_result == PICO_SAFETY_RELEASE_READY, send_pass_report,
+            release_result == PICO_SAFETY_RELEASE_READY, send_kb_report,
             send_record_event, NULL);
         pico_playback_scheduler_task(&playback_scheduler);
         if (playback_flow_control_fault) {

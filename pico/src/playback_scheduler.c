@@ -251,7 +251,8 @@ void pico_playback_scheduler_task(pico_playback_scheduler_t *scheduler) {
         }
         if (scheduler->callbacks.send_report == NULL ||
             !scheduler->callbacks.send_report(
-                scheduler->callbacks.user, &event.report)) {
+                scheduler->callbacks.user, (const uint8_t *)&event.report,
+                event.report_len)) {
             // HID endpoint not ready: retry this same head event next call,
             // mirroring pico_physical_report_dispatch's PASS retry pattern.
             // Do not pop and do not recompute the deadline.

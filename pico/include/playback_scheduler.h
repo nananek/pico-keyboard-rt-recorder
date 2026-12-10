@@ -45,11 +45,12 @@ typedef struct {
     bool samples_truncated;
 } pico_playback_scheduler_metrics_t;
 
-// Signature intentionally matches main.c's existing send_pass_report, so the
-// same HID-send function can be reused verbatim as this callback.
+// 再生イベントはキーボード（8 バイト）とマウス（4 バイト）の両方を運ぶので、
+// レポート長も一緒に渡す。
 typedef bool (*pico_playback_scheduler_send_t)(
     void *user,
-    const pico_hid_boot_keyboard_report_t *report);
+    const uint8_t *report,
+    size_t report_len);
 
 // Invoked exactly once per run, either when the queue drains naturally
 // (reason == PICO_UART_REASON_FINISHED) or when the run is interrupted by

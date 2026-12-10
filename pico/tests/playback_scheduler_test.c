@@ -113,14 +113,18 @@ static void push_event(
 
 static bool fake_send_report(
     void *user,
-    const pico_hid_boot_keyboard_report_t *report) {
+    const uint8_t *report,
+    size_t report_len) {
     (void)user;
     ++send_calls;
     if (!send_ready) {
         return false;
     }
     if (sent_count < MAX_SENT_REPORTS) {
-        sent_reports[sent_count] = *report;
+        memset(&sent_reports[sent_count], 0, sizeof(sent_reports[0]));
+        memcpy(&sent_reports[sent_count], report,
+               report_len < sizeof(sent_reports[0]) ? report_len
+                                                    : sizeof(sent_reports[0]));
     }
     ++sent_count;
     if (auto_refill_enabled) {

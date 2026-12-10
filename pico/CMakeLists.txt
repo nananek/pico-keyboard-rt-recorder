@@ -33,6 +33,7 @@ add_executable(pico_keyboard_hid
     src/clock_debug_test.c
     src/hid_boot_keyboard.c
     src/hid_keyboard_device.c
+    src/hid_mouse_device.c
     src/hid_keyboard_host.c
     src/keyboard_capture.c
     src/mode_state.c
