@@ -33,6 +33,13 @@ static pico_keyboard_capture_t keyboard_capture;
 static pico_uart_transport_t uart_transport;
 static pico_mode_state_t mode_state;
 static pico_safety_release_t safety_release;
+
+// 直前に HID へ流したキーボードレポート（重複抑止用）。all-release もここを更新する。
+// 更新しないと「解放済みなのにキャッシュは押下のまま」になり、次の同じ押下が
+// 重複として捨てられる（修飾キー単独の押下が届かない原因）。
+static uint8_t last_sent_report[8];
+static size_t last_sent_len = 0;
+static bool last_sent_valid = false;
 static pico_playback_queue_t playback_queue;
 static pico_playback_scheduler_t playback_scheduler;
 static bool playback_flow_control_fault;
@@ -53,7 +60,17 @@ static bool send_all_keys_release(void *user) {
     // the next forwarded mouse report (a physical release generates one) as
     // soon as PASS forwarding resumes.
     (void)pico_hid_mouse_send_release();
-    return pico_hid_keyboard_send_all_keys_release();
+    const bool ok = pico_hid_keyboard_send_all_keys_release();
+    if (ok) {
+        // キャッシュを解放状態へ同期する。send_all_keys_release は send_hid_report を
+        // 通らないので、ここで更新しないと次の同一押下が重複扱いで捨てられる。
+        pico_hid_boot_keyboard_report_t release_report;
+        pico_hid_boot_keyboard_release_all(&release_report);
+        memcpy(last_sent_report, &release_report, sizeof(release_report));
+        last_sent_len = sizeof(release_report);
+        last_sent_valid = true;
+    }
+    return ok;
 }
 
 static void mode_clear_physical(void *user) {
@@ -117,15 +134,6 @@ static void send_record_event(
         &uart_transport, PICO_UART_RECORD_EVENT, payload,
         9u + event->report_len);
 }
-
-// PASS forwarding and playback dispatch share one router: report_len selects
-// the native HID interface (8 = Boot Keyboard, 5 = relative mouse, 6 = absolute
-// mouse) -- the same discriminator the UART protocol uses. Keyboard and mouse
-// therefore share the capture FIFO and the playback queue without a per-kind
-// branch anywhere above this point.
-static uint8_t last_sent_report[8];
-static size_t last_sent_len = 0;
-static bool last_sent_valid = false;
 
 static bool send_hid_report(
     void *user,

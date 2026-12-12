@@ -16,3 +16,5 @@ zero/recordings/*
 # Editors and operating systems
 .DS_Store
 .vscode/
+audit/
+dist/
