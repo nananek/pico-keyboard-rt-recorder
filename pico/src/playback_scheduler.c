@@ -74,6 +74,7 @@ static int32_t percentile(const int32_t *sorted, uint32_t count, uint32_t p) {
 
 static void finish(pico_playback_scheduler_t *scheduler, uint8_t reason) {
     scheduler->running = false;
+    scheduler->retry_active = false;
     sort_samples(scheduler->lateness_samples, scheduler->sample_count);
     const pico_playback_scheduler_metrics_t metrics = {
         .dispatched_count = scheduler->dispatched_count,
@@ -90,6 +91,25 @@ static void finish(pico_playback_scheduler_t *scheduler, uint8_t reason) {
     if (scheduler->callbacks.on_complete != NULL) {
         scheduler->callbacks.on_complete(scheduler->callbacks.user, reason, &metrics);
     }
+}
+
+// Ends a run whose head event the HID endpoint refused for longer than
+// PICO_PLAYBACK_SCHEDULER_HID_RETRY_TIMEOUT_US. This takes the ordinary abort
+// path -- on_complete fires with reason ABORTED, so PLAY_ABORTED and
+// PLAY_METRICS reach Zero exactly as for PLAY_ABORT -- and separately latches
+// the stall request that the main loop turns into ERROR. Keeping the ERROR
+// transition out of here matters: on_complete runs inside task(), whose caller
+// may not re-enter the mode state machine (that discards the queue the
+// scheduler is still using).
+static void abort_stalled_run(pico_playback_scheduler_t *scheduler) {
+    if (scheduler->alarm_armed) {
+        (void)cancel_alarm(scheduler->alarm_id);
+        scheduler->alarm_armed = false;
+    }
+    atomic_store_explicit(&scheduler->alarm_fired, false, memory_order_relaxed);
+    scheduler->retry_active = false;
+    scheduler->stall_requested = true;
+    finish(scheduler, PICO_UART_REASON_ABORTED);
 }
 
 static void begin_underrun(pico_playback_scheduler_t *scheduler) {
@@ -186,6 +206,9 @@ void pico_playback_scheduler_start(
     scheduler->next_deadline_us = playback_start_us;
     scheduler->alarm_armed = false;
     atomic_store_explicit(&scheduler->alarm_fired, false, memory_order_relaxed);
+    scheduler->retry_active = false;
+    scheduler->retry_start_us = 0u;
+    scheduler->stall_requested = false;
     scheduler->dispatched_count = 0u;
     scheduler->underrun_count = 0u;
     scheduler->min_lateness_us = 0;
@@ -255,9 +278,27 @@ void pico_playback_scheduler_task(pico_playback_scheduler_t *scheduler) {
                 event.report_len)) {
             // HID endpoint not ready: retry this same head event next call,
             // mirroring pico_physical_report_dispatch's PASS retry pattern.
-            // Do not pop and do not recompute the deadline.
+            // Do not pop and do not recompute the deadline. The retry is
+            // bounded, though: because the head stays queued, the queue never
+            // looks empty, so the underrun watchdog cannot fire for this
+            // state and an endpoint that never becomes ready again would
+            // leave the run PLAYING forever with no end-of-run report.
+            const uint64_t retry_now_us = time_us_64();
+            if (!scheduler->retry_active) {
+                scheduler->retry_active = true;
+                scheduler->retry_start_us = retry_now_us;
+                return;
+            }
+            if (retry_now_us >= scheduler->retry_start_us &&
+                retry_now_us - scheduler->retry_start_us >=
+                    PICO_PLAYBACK_SCHEDULER_HID_RETRY_TIMEOUT_US) {
+                abort_stalled_run(scheduler);
+            }
             return;
         }
+        // Delivered: any previous retry streak is over, so the next event
+        // starts its own full timeout window.
+        scheduler->retry_active = false;
         const bool queue_was_full =
             pico_playback_queue_free_capacity(scheduler->queue) == 0u;
         (void)pico_playback_queue_pop(scheduler->queue, &event);
@@ -298,4 +339,13 @@ bool pico_playback_scheduler_watchdog_expired(
            now_us >= scheduler->underrun_since_us &&
            (now_us - scheduler->underrun_since_us) >=
                PICO_PLAYBACK_SCHEDULER_WATCHDOG_TIMEOUT_US;
+}
+
+bool pico_playback_scheduler_take_stall_request(
+    pico_playback_scheduler_t *scheduler) {
+    if (scheduler == NULL || !scheduler->stall_requested) {
+        return false;
+    }
+    scheduler->stall_requested = false;
+    return true;
 }

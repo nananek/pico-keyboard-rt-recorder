@@ -474,6 +474,18 @@ int main(void) {
             release_result == PICO_SAFETY_RELEASE_READY, send_hid_report,
             send_record_event, NULL);
         pico_playback_scheduler_task(&playback_scheduler);
+        if (pico_playback_scheduler_take_stall_request(&playback_scheduler)) {
+            // The scheduler gave up on a head report the HID endpoint would
+            // not accept within PICO_PLAYBACK_SCHEDULER_HID_RETRY_TIMEOUT_US.
+            // It has already ended the run and emitted PLAY_ABORTED +
+            // PLAY_METRICS; the ERROR transition happens here, outside the
+            // scheduler, so it can release every held key, discard the queue
+            // and block physical input until a CRC-checked MODE_SET(PASS).
+            // Reported with the same "playback could not proceed" reason as
+            // the persistent-underrun watchdog, which is the only existing
+            // wire value for that class of fault.
+            pico_mode_state_underrun_fault(&mode_state);
+        }
         if (playback_flow_control_fault) {
             playback_flow_control_fault = false;
             pico_mode_state_protocol_error(&mode_state);

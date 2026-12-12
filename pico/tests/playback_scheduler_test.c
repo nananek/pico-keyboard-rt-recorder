@@ -684,6 +684,159 @@ static void test_watchdog_expired(void) {
     CHECK(!pico_playback_scheduler_watchdog_expired(&scheduler, fake_timestamp_us));
 }
 
+// The one failure mode the underrun watchdog structurally cannot see: the
+// queue head stays queued (so the queue is never empty) while the HID
+// endpoint never becomes ready again. Without a cap this run would stay
+// PLAYING forever, emitting no PLAY_FINISHED/PLAY_ABORTED/PLAY_METRICS at
+// all. The cap must end the run as ABORTED (the ordinary abort report path)
+// and raise exactly one stall request for the main loop to turn into ERROR.
+static void test_hid_never_ready_aborts_after_retry_timeout(void) {
+    pico_playback_queue_t queue;
+    pico_playback_scheduler_t scheduler;
+
+    reset_all();
+    pico_playback_queue_init(&queue);
+    push_event(&queue, 0u, 7u);
+    push_event(&queue, 5000u, 8u);
+    init_scheduler(&scheduler, &queue);
+    pico_playback_scheduler_mark_sequence_ended(&scheduler);
+
+    const uint64_t epoch = 1000000u;
+    fake_timestamp_us = epoch;
+    send_ready = false;
+    pico_playback_scheduler_start(&scheduler, epoch);
+
+    // First rejected attempt starts the retry window.
+    pico_playback_scheduler_task(&scheduler);
+    CHECK(send_calls == 1u && sent_count == 0u);
+    CHECK(pico_playback_scheduler_is_running(&scheduler));
+    CHECK(complete_calls == 0u);
+
+    // Still inside the window: retry, no abort yet.
+    fake_timestamp_us = epoch + PICO_PLAYBACK_SCHEDULER_HID_RETRY_TIMEOUT_US - 1u;
+    pico_playback_scheduler_task(&scheduler);
+    CHECK(send_calls == 2u && sent_count == 0u);
+    CHECK(pico_playback_scheduler_is_running(&scheduler));
+    CHECK(complete_calls == 0u);
+    CHECK(!pico_playback_scheduler_take_stall_request(&scheduler));
+
+    // Window elapsed: give up with ABORTED (not FINISHED) carrying the
+    // metrics collected so far, and leave the undelivered events queued for
+    // the ERROR transition to discard.
+    fake_timestamp_us = epoch + PICO_PLAYBACK_SCHEDULER_HID_RETRY_TIMEOUT_US;
+    pico_playback_scheduler_task(&scheduler);
+    CHECK(!pico_playback_scheduler_is_running(&scheduler));
+    CHECK(complete_calls == 1u && last_reason == PICO_UART_REASON_ABORTED);
+    CHECK(last_metrics.dispatched_count == 0u);
+    CHECK(last_metrics.underrun_count == 0u);
+    CHECK(pico_playback_queue_count(&queue) == 2u);
+
+    // Exactly one request per stalled run.
+    CHECK(pico_playback_scheduler_take_stall_request(&scheduler));
+    CHECK(!pico_playback_scheduler_take_stall_request(&scheduler));
+
+    // A stopped scheduler never dispatches the abandoned remainder, and
+    // never re-reports completion.
+    fake_timestamp_us += 1000000u;
+    pico_playback_scheduler_task(&scheduler);
+    CHECK(send_calls == 3u && sent_count == 0u);
+    CHECK(complete_calls == 1u);
+    CHECK(!pico_playback_scheduler_take_stall_request(&scheduler));
+
+    // A new run must not inherit the previous run's stall bookkeeping.
+    reset_all();
+    pico_playback_scheduler_reset_sequence(&scheduler);
+    send_ready = true;
+    fake_timestamp_us = 2000000u;
+    pico_playback_scheduler_start(&scheduler, fake_timestamp_us);
+    pico_playback_scheduler_task(&scheduler);
+    CHECK(sent_count == 1u && sent_reports[0].keycode[0] == 7u);
+    CHECK(!pico_playback_scheduler_take_stall_request(&scheduler));
+}
+
+// A busy-but-recovering endpoint is not a stall: each delivered report ends
+// its retry streak, so the next event gets its own full window. Two
+// consecutive events that each wait close to the timeout must both be sent.
+static void test_hid_retry_window_resets_after_each_delivery(void) {
+    pico_playback_queue_t queue;
+    pico_playback_scheduler_t scheduler;
+
+    reset_all();
+    pico_playback_queue_init(&queue);
+    push_event(&queue, 0u, 7u);
+    push_event(&queue, 400000u, 8u);
+    init_scheduler(&scheduler, &queue);
+    pico_playback_scheduler_mark_sequence_ended(&scheduler);
+
+    const uint64_t epoch = 1000000u;
+    const uint64_t near_timeout = PICO_PLAYBACK_SCHEDULER_HID_RETRY_TIMEOUT_US - 1000u;
+    fake_timestamp_us = epoch;
+    send_ready = false;
+    pico_playback_scheduler_start(&scheduler, epoch);
+
+    // Event 7: busy for almost the whole window, then ready.
+    pico_playback_scheduler_task(&scheduler);
+    CHECK(sent_count == 0u);
+    fake_timestamp_us = epoch + near_timeout;
+    send_ready = true;
+    pico_playback_scheduler_task(&scheduler);
+    CHECK(sent_count == 1u && sent_reports[0].keycode[0] == 7u);
+    CHECK(pico_playback_scheduler_is_running(&scheduler));
+
+    // Event 8: busy again for almost a full window *starting from its own
+    // first rejection*, which is well past the first streak's start, so a
+    // streak timer that was never reset after a delivery would abort here
+    // instead of sending.
+    send_ready = false;
+    fake_timestamp_us = epoch + 400000u;
+    pico_playback_scheduler_task(&scheduler);
+    CHECK(send_calls == 3u && sent_count == 1u);
+    CHECK(pico_playback_scheduler_is_running(&scheduler));
+    fake_timestamp_us = epoch + 400000u + near_timeout;
+    send_ready = true;
+    pico_playback_scheduler_task(&scheduler);
+    CHECK(sent_count == 2u && sent_reports[1].keycode[0] == 8u);
+
+    // Nothing was ever aborted and no stall was requested.
+    CHECK(complete_calls == 1u && last_reason == PICO_UART_REASON_FINISHED);
+    CHECK(!pico_playback_scheduler_take_stall_request(&scheduler));
+}
+
+// The accessor must be safe to call unconditionally from the main loop, in
+// every mode and on a never-started scheduler.
+static void test_stall_request_null_safe_and_absent_on_normal_runs(void) {
+    pico_playback_queue_t queue;
+    pico_playback_scheduler_t scheduler;
+
+    CHECK(!pico_playback_scheduler_take_stall_request(NULL));
+
+    reset_all();
+    pico_playback_queue_init(&queue);
+    init_scheduler(&scheduler, &queue);
+    CHECK(!pico_playback_scheduler_take_stall_request(&scheduler));
+
+    // Explicit PLAY_ABORT (stop()) is not a stall: no request is raised.
+    push_event(&queue, 0u, 1u);
+    send_ready = true;
+    fake_timestamp_us = 0u;
+    pico_playback_scheduler_start(&scheduler, 0u);
+    pico_playback_scheduler_stop(&scheduler);
+    CHECK(complete_calls == 1u && last_reason == PICO_UART_REASON_ABORTED);
+    CHECK(!pico_playback_scheduler_take_stall_request(&scheduler));
+
+    // Neither is a run that finishes naturally.
+    reset_all();
+    send_ready = true;
+    push_event(&queue, 0u, 2u);
+    pico_playback_scheduler_reset_sequence(&scheduler);
+    pico_playback_scheduler_mark_sequence_ended(&scheduler);
+    fake_timestamp_us = 0u;
+    pico_playback_scheduler_start(&scheduler, 0u);
+    pico_playback_scheduler_task(&scheduler);
+    CHECK(complete_calls == 1u && last_reason == PICO_UART_REASON_FINISHED);
+    CHECK(!pico_playback_scheduler_take_stall_request(&scheduler));
+}
+
 int main(void) {
     test_normal_order_and_deadlines();
     test_late_run_does_not_shift_later_deadlines();
@@ -697,5 +850,8 @@ int main(void) {
     test_held_key_sends_exactly_one_report_until_release();
     test_open_sequence_hold_does_not_resend_while_empty();
     test_watchdog_expired();
+    test_hid_never_ready_aborts_after_retry_timeout();
+    test_hid_retry_window_resets_after_each_delivery();
+    test_stall_request_null_safe_and_absent_on_normal_runs();
     return failures == 0 ? 0 : 1;
 }

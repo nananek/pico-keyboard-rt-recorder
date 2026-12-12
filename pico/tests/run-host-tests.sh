@@ -110,3 +110,54 @@ build_and_run main_dispatch \
     "$test_root/playback_scheduler_test.c" \
     -o "$test_directory/playback_scheduler"
 "$test_directory/playback_scheduler"
+
+# Mixed report-length playback: one timeline carrying Boot Keyboard (8-byte),
+# relative mouse (5-byte) and absolute mouse (6-byte) reports. Links the real
+# frame codec, transport, mode state, queue and scheduler so a length-specific
+# rejection anywhere on that path (which enters ERROR and leaves PLAY_START
+# answering with MODE_CHANGED only) is caught without hardware.
+"$compiler" -std=c11 -Wall -Wextra -Werror \
+    -I"$test_root/stubs" -I"$include_root" \
+    "$test_root/../src/playback_queue.c" \
+    "$test_root/../src/hid_report.c" \
+    "$test_root/../src/playback_scheduler.c" \
+    "$test_root/../src/uart_protocol.c" \
+    "$test_root/../src/uart_transport.c" \
+    "$test_root/../src/mode_state.c" \
+    "$test_root/playback_mixed_report_len_test.c" \
+    -o "$test_directory/playback_mixed_report_len"
+"$test_directory/playback_mixed_report_len"
+
+# UART0 bring-up: links the real uart_transport.c against fakes for the PL011
+# register window and the NVIC. This is the only host cover for
+# pico_uart_transport_hw_init(), and it pins the two bring-up invariants that
+# a shallow RX path broke on hardware: the RX FIFO is enabled (and enabled
+# before the IRQ line is), and stale RSR error bits are cleared before the
+# handler can treat one as a live fault.
+"$compiler" -std=c11 -Wall -Wextra -Werror \
+    -I"$test_root/stubs" -I"$include_root" \
+    "$test_root/../src/uart_protocol.c" \
+    "$test_root/../src/uart_transport.c" \
+    "$test_root/../src/uart_transport_pico.c" \
+    "$test_root/uart_transport_pico_test.c" \
+    -o "$test_directory/uart_transport_pico"
+"$test_directory/uart_transport_pico"
+
+# HID-stall escape hatch, end to end: the scheduler's bounded retry abort on a
+# dead endpoint must reach Zero as PLAY_ABORTED + PLAY_METRICS and then become
+# an ERROR transition (all-keys release, queue discarded, input blocked). Links
+# the real frame codec, transport, queue, scheduler and mode state, and mirrors
+# main.c's loop including the pico_playback_scheduler_take_stall_request()
+# check, so the on-device "PLAY_STARTED arrives but the run never ends" symptom
+# is covered without hardware.
+"$compiler" -std=c11 -Wall -Wextra -Werror \
+    -I"$test_root/stubs" -I"$include_root" \
+    "$test_root/../src/playback_queue.c" \
+    "$test_root/../src/hid_report.c" \
+    "$test_root/../src/playback_scheduler.c" \
+    "$test_root/../src/uart_protocol.c" \
+    "$test_root/../src/uart_transport.c" \
+    "$test_root/../src/mode_state.c" \
+    "$test_root/playback_stall_error_test.c" \
+    -o "$test_directory/playback_stall_error"
+"$test_directory/playback_stall_error"

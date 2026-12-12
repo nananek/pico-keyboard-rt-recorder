@@ -26,6 +26,19 @@ enum {
     // normal streaming-refill jitter over UART while still bounding an
     // actually-stalled run within a reasonable safety margin.
     PICO_PLAYBACK_SCHEDULER_WATCHDOG_TIMEOUT_US = 2000000u,
+
+    // How long the same queue head event may keep being retried after
+    // send_report() reports "HID endpoint busy" before the run is declared
+    // stalled and aborted. The retry loop deliberately leaves the event
+    // queued, so an endpoint that never becomes ready again (a wedged
+    // device-side endpoint, a host that stopped polling) would otherwise
+    // spin forever: the queue is never empty, so the underrun watchdog above
+    // can never fire, and PLAY_FINISHED/PLAY_ABORTED/PLAY_METRICS never get
+    // emitted. 250ms is far longer than one USB frame (1ms) -- a healthy
+    // endpoint simply cannot stay busy that long -- and far shorter than the
+    // 2-second underrun watchdog, so this always resolves first and reports a
+    // distinct, actionable end of run.
+    PICO_PLAYBACK_SCHEDULER_HID_RETRY_TIMEOUT_US = 250000u,
 };
 
 // Fixed-size RT metrics for one playback run, reported once in the
@@ -104,6 +117,16 @@ typedef struct {
     alarm_id_t alarm_id;
     bool alarm_armed;
 
+    // HID-retry stall accounting. retry_active is true while the current
+    // queue head event has been rejected by send_report() at least once
+    // without being popped; retry_start_us is when that streak began. Once
+    // the streak reaches PICO_PLAYBACK_SCHEDULER_HID_RETRY_TIMEOUT_US the run
+    // is finished with reason ABORTED and stall_requested is latched for the
+    // main loop to convert into an ERROR transition.
+    bool retry_active;
+    uint64_t retry_start_us;
+    bool stall_requested;
+
     // O(1) running metrics, updated on every successful dispatch.
     uint32_t dispatched_count;
     uint32_t underrun_count;
@@ -150,10 +173,15 @@ void pico_playback_scheduler_stop(pico_playback_scheduler_t *scheduler);
 // running state. Drains every event whose deadline is already due (via the
 // alarm-fired flag or a direct time_us_64() comparison), retrying the same
 // head event without popping it when send_report fails so order and content
-// are preserved. Arms a single hardware alarm for the next deadline once one
-// remains in the future. An empty ended sequence completes normally; an
-// empty open sequence remains running and reports one underrun per empty
-// interval while it waits for streaming refill.
+// are preserved. That retry is bounded: once the same head event has been
+// rejected for PICO_PLAYBACK_SCHEDULER_HID_RETRY_TIMEOUT_US, the run ends
+// with reason PICO_UART_REASON_ABORTED (so on_complete still reports
+// PLAY_ABORTED + PLAY_METRICS) and a stall request is latched for the main
+// loop to convert into ERROR; see pico_playback_scheduler_take_stall_request.
+// Arms a single hardware alarm for the next deadline once one remains in the
+// future. An empty ended sequence completes normally; an empty open sequence
+// remains running and reports one underrun per empty interval while it waits
+// for streaming refill.
 void pico_playback_scheduler_task(pico_playback_scheduler_t *scheduler);
 
 bool pico_playback_scheduler_is_running(
@@ -167,5 +195,17 @@ bool pico_playback_scheduler_is_running(
 // NULL-safe.
 bool pico_playback_scheduler_watchdog_expired(
     const pico_playback_scheduler_t *scheduler, uint64_t now_us);
+
+// Consumes a pending "this run stalled on an undeliverable HID report" flag.
+// Returns true exactly once per stalled run, then false until the next stall.
+// The run is already over when this is true (on_complete ran with reason
+// ABORTED, so PLAY_ABORTED and PLAY_METRICS are already queued): the main
+// loop converts the request into an ERROR transition, which releases all keys,
+// discards the queue and blocks input until a CRC-checked MODE_SET(PASS).
+// This cannot be done from inside task()'s own on_complete callback because
+// that would re-enter the mode state machine and clear the queue underneath
+// the scheduler that is still unwinding. NULL-safe.
+bool pico_playback_scheduler_take_stall_request(
+    pico_playback_scheduler_t *scheduler);
 
 #endif  // PICO_KEYBOARD_RT_PLAYBACK_SCHEDULER_H

@@ -49,6 +49,21 @@ credit after its first pop; and the persistent-underrun watchdog query
 event arrives. The mode transition test additionally covers
 `pico_mode_state_underrun_fault` entering ERROR with reason `UNDERRUN` the
 same way the existing UART-fault and protocol-error entry points do. The
+playback scheduler test also pins the bounded HID retry: an endpoint that
+never becomes ready again ends the run at
+`PICO_PLAYBACK_SCHEDULER_HID_RETRY_TIMEOUT_US` (250ms) with reason ABORTED
+(the same `PLAY_ABORTED`/`PLAY_METRICS` report path an explicit abort uses,
+so the run can never sit in PLAYING forever with an undelivered head event),
+raises exactly one `pico_playback_scheduler_take_stall_request` for the main
+loop to convert into ERROR, still aborts neither a busy-but-recovering
+endpoint nor an explicit `stop()`, and gives each newly delivered event its
+own full retry window. The UART bring-up test links the real
+`uart_transport_pico.c` against fakes for the PL011 register window and the
+NVIC, and pins that `pico_uart_transport_hw_init()` enables the RX FIFO before
+the IRQ line is enabled (so one interrupt drains a multi-byte FIFO instead of
+one byte), that stale RSR error bits are cleared before the handler can treat
+one as a live fault, and that a genuine receive error still latches
+`hardware_errors` while the bytes already received are not dropped. The
 main-output integration
 test verifies that PASS keeps its FIFO through a failed release, the
 release-sent iteration, and a normal HID-not-ready result; it also verifies

@@ -4,6 +4,11 @@ The Pico main loop is the only context allowed to parse UART frames or change
 the mode state. UART0 RX uses a bounded single-producer/single-consumer byte
 ring. The interrupt handler drains the FIFO, counts framing/parity/overrun
 errors, and returns; it never blocks, allocates, invokes TinyUSB, or sends HID.
+The hardware RX FIFO itself is enabled (32 bytes) before the IRQ line is, so
+one interrupt entry can take up to 32 characters -- roughly 347us of input at
+921600 baud -- instead of the single holding register's ~10.8us one-character
+window, and any receive-error bits latched before the IRQ was enabled are
+cleared so a stale overrun is never mistaken for a live fault.
 Ring overflow and hardware errors are latched for main-loop handling.
 The ring holds 512 bytes: more than seven maximum-size 71-byte frames and
 about 5.5 ms of continuous 921600-baud 8-N-1 input, while the main loop's
@@ -172,6 +177,23 @@ next call, mirroring the existing PASS-output retry pattern. While the mode
 is PLAYING the main loop calls `tight_loop_contents()` instead of its usual
 1 ms `sleep_ms`, trading 100% CPU use during playback for sub-millisecond
 scheduling precision; every other mode keeps the 1 ms sleep.
+
+That HID retry is bounded, because the retry itself cannot be detected by the
+underrun watchdog: the head event stays queued, so the queue never looks
+empty and the watchdog (which only measures an *empty* open sequence) can
+never fire. An endpoint that stopped becoming ready -- a wedged device-side
+endpoint, a host that stopped polling -- would therefore leave the run in
+PLAYING forever, emitting no `PLAY_FINISHED`/`PLAY_ABORTED`/`PLAY_METRICS` at
+all, which the UI can only show as "still playing". Once the same head event
+has been rejected for `PICO_PLAYBACK_SCHEDULER_HID_RETRY_TIMEOUT_US` (250ms,
+far above one 1 ms USB frame and far below the 2 s underrun watchdog), the
+scheduler ends the run through its ordinary abort path: `PLAY_ABORTED` plus
+one `PLAY_METRICS`, exactly as `PLAY_ABORT` produces. It then latches a stall
+request that the main loop consumes via
+`pico_playback_scheduler_take_stall_request()` and converts into ERROR, so
+the transition (all-keys release, queue discard, physical input blocked until
+a CRC-checked `MODE_SET(PASS)`) happens outside `task()` rather than re-entering
+the mode state machine from inside the scheduler.
 
 The queue draining to empty ends the run with `PLAY_FINISHED` only after
 `QUEUE_END` has closed the sequence. If an open sequence becomes empty, the

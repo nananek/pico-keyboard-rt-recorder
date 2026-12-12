@@ -120,9 +120,13 @@ surface and delegates mouse interfaces to it.
   against it, and enters PLAYING. An empty queue finishes only after
   `QUEUE_END`; before that marker it is an underrun and the scheduler remains
   PLAYING to accept streamed events. PLAY_ABORT returns to ARMED with reason
-  ABORTED, stopping the scheduler early. Every successful mode transition,
-  abort, or fault that enters ERROR clears queued physical reports and sends
-  an all-keys-release report.
+  ABORTED, stopping the scheduler early. A playback run also ends with
+  `PLAY_ABORTED` on its own when the same queued head event could not be
+  delivered to the HID endpoint for 250ms: that run is then reported exactly
+  like an abort and the Pico enters ERROR (reason `UNDERRUN`) instead of
+  leaving PLAYING stuck with no end-of-run frame. Every successful mode
+  transition, abort, or fault that enters ERROR clears queued physical reports
+  and sends an all-keys-release report.
 - PASS entered from a non-PASS state cancels playback, clears stale physical
   data, and sends all keys released before waiting for a new host report. A
   repeated `MODE_SET(PASS)` while already in PASS only acknowledges the request;
