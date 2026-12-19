@@ -20,7 +20,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Test UART transport and build host/device firmware
         run: docker build --target verify --tag pico-keyboard-verify:${{ github.sha }} .
